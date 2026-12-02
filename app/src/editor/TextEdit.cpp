@@ -6,6 +6,7 @@
 #include "editor/Formats.h"
 #include "editor/HtmlCodec.h"
 #include "editor/LanguagePopup.h"
+#include "editor/Lists.h"
 #include "editor/Markdown.h"
 #include "editor/Objects.h"
 #include "editor/Presenter.h"
@@ -238,7 +239,23 @@ void TextEdit::keyPressEvent(QKeyEvent *event)
     default:
         break;
     }
-    QTextEdit::keyPressEvent(event);
+    if (event->matches(QKeySequence::Undo) || event->matches(QKeySequence::Redo)) {
+        QTextEdit::keyPressEvent(event);
+        return;
+    }
+    // Qt removes a single line break outside an edit block, which a later change cannot join, so
+    // the key gets one of its own.
+    const bool removesBreak = !isReadOnly() && !cursor.hasSelection() &&
+                              ((event->key() == Qt::Key_Backspace && cursor.atBlockStart()) ||
+                               (event->key() == Qt::Key_Delete && cursor.atBlockEnd()));
+    if (removesBreak) {
+        cursor.beginEditBlock();
+    }
+    editJoiningLists([this, event] { QTextEdit::keyPressEvent(event); });
+    if (removesBreak) {
+        cursor.endEditBlock();
+        ensureCursorVisible();
+    }
     const int typedAt = textCursor().position();
     if (event->key() == Qt::Key_Space && modifiers == Qt::NoModifier &&
         codeBlockOf(textCursor().block()) == nullptr &&
@@ -307,7 +324,7 @@ void TextEdit::handleReturn(QKeyEvent *event)
     if (leaveCode) {
         editBlock.beginEditBlock();
     }
-    QTextEdit::keyPressEvent(event);
+    editJoiningLists([this, event] { QTextEdit::keyPressEvent(event); });
     cursor = textCursor();
     if (leaveCode) {
         QTextCharFormat plain = cursor.charFormat();
@@ -328,6 +345,35 @@ void TextEdit::handleReturn(QKeyEvent *event)
     if (leaveCode) {
         editBlock.endEditBlock();
     }
+}
+
+void TextEdit::inputMethodEvent(QInputMethodEvent *event)
+{
+    editJoiningLists([this, event] { QTextEdit::inputMethodEvent(event); });
+}
+
+void TextEdit::editJoiningLists(const std::function<void()> &edit)
+{
+    const QTextCursor before = textCursor();
+    const int start = before.selectionStart();
+    const bool replaces =
+        document()->findBlock(start) != document()->findBlock(before.selectionEnd());
+    const int blocks = document()->blockCount();
+    const int revision = document()->revision();
+    edit();
+    if (document()->blockCount() < blocks || (replaces && document()->revision() != revision)) {
+        joinListsFrom(start);
+    }
+}
+
+void TextEdit::joinListsFrom(int position)
+{
+    QTextCursor cursor = textCursor();
+    const QTextBlock last = cursor.block();
+    const QTextBlock first = document()->findBlock(std::min(position, cursor.position()));
+    cursor.joinPreviousEditBlock();
+    mergeLists(first, last);
+    cursor.endEditBlock();
 }
 
 void TextEdit::mousePressEvent(QMouseEvent *event)
@@ -549,7 +595,14 @@ void TextEdit::contextMenuEvent(QContextMenuEvent *event)
             menu->addAction(tr("Title…"), this, [this, code] { editTitle(code); });
         }
     }
-    menu->exec(event->globalPos());
+    // Qt's own actions change the text outside keyPressEvent().
+    const int selectionStart = textCursor().selectionStart();
+    const int revision = document()->revision();
+    const QAction *chosen = menu->exec(event->globalPos());
+    if (chosen != nullptr && document()->revision() != revision &&
+        (chosen->objectName() == u"edit-cut" || chosen->objectName() == u"edit-delete")) {
+        joinListsFrom(selectionStart);
+    }
 }
 
 bool TextEdit::event(QEvent *event)

@@ -342,6 +342,7 @@ private:
     struct Level
     {
         const QTextList *list;
+        ListKind kind;
         int indent;
         qsizetype width; ///< The width of the current item's marker and its space.
         QChar delimiter; ///< The bullet or the number delimiter.
@@ -476,8 +477,9 @@ private:
         return text;
     }
 
-    /// Writes a list item, indented under the items of the lists it is nested in. A list that
-    /// directly follows another one on its level switches the bullet or delimiter, so Markdown
+    /// Writes a list item, indented under the items of the lists it is nested in. Neighbouring
+    /// bulleted lists, or checklists, look like one list and continue with the same bullet. A
+    /// list of another kind and every numbered list switch the bullet or delimiter, so Markdown
     /// keeps them apart.
     void writeListItem(const QTextBlock &block, const QTextList &list)
     {
@@ -485,23 +487,30 @@ private:
         const Join join = m_levels.isEmpty() ? Join::Blank : Join::Line;
         const QTextListFormat format = list.format();
         const int indent = std::max(1, format.indent());
+        const ListKind kind = listKindOf(format);
+        const auto isContinued = [&list, kind](const Level &level) {
+            return level.list == &list || (level.kind == kind && kind != ListKind::Numbered);
+        };
         QChar sibling;
         while (!m_levels.isEmpty() &&
                (m_levels.last().indent > indent ||
-                (m_levels.last().indent == indent && m_levels.last().list != &list))) {
+                (m_levels.last().indent == indent && !isContinued(m_levels.last())))) {
             if (m_levels.last().indent == indent) {
                 sibling = m_levels.last().delimiter;
             }
             m_levels.removeLast();
         }
-        const ListKind kind = listKindOf(format);
         if (m_levels.isEmpty() || m_levels.last().indent < indent) {
             const bool numbered = kind == ListKind::Numbered;
             QChar delimiter = numbered ? u'.' : u'-';
             if (sibling == delimiter) {
                 delimiter = numbered ? u')' : u'*';
             }
-            m_levels.append({.list = &list, .indent = indent, .width = 0, .delimiter = delimiter});
+            m_levels.append({.list = &list,
+                             .kind = kind,
+                             .indent = indent,
+                             .width = 0,
+                             .delimiter = delimiter});
         }
         QString pad;
         for (qsizetype i = 0; i + 1 < m_levels.size(); ++i) {

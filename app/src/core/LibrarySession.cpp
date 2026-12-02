@@ -63,10 +63,7 @@ LibrarySession::LibrarySession(Library library, Index index, QObject *parent, bo
             &LibrarySession::scanFinished);
     m_purgeTimer.setInterval(PurgeIntervalMs);
     connect(&m_purgeTimer, &QTimer::timeout, this, [this] {
-        mutate([](LibrarySession &worker) -> Result<void> {
-            auto purged = worker.purgeTrash();
-            return purged ? Result<void>() : std::unexpected(purged.error());
-        });
+        purgeInBackground();
         m_sweepPending = true;
         scan();
     });
@@ -149,7 +146,10 @@ void LibrarySession::startMutation()
         reloadInfo();
         reloadCollections();
         reloadRules();
-        if (m_mutations.isEmpty()) {
+        // Taken before the signals: an operation that a slot adds when none is left starts at
+        // once, and must not be started again below.
+        const bool more = !m_mutations.isEmpty();
+        if (!more) {
             m_mutating = false;
             Q_EMIT mutationChanged();
         }
@@ -163,7 +163,7 @@ void LibrarySession::startMutation()
         if (completed) {
             completed(outcome.result);
         }
-        if (!m_mutations.isEmpty() && !m_mutation.isRunning()) {
+        if (more) {
             startMutation();
         }
     });
@@ -257,15 +257,8 @@ void LibrarySession::scanFinished()
                result->added + result->updated + result->removed + result->problems > 0) {
         Q_EMIT notesChanged();
     }
-    const int retentionDays = m_library.info().trashRetentionDays.value_or(0);
-    if (result && std::exchange(m_firstScan, false) && retentionDays > 0) {
-        auto expired = m_index.trashedBefore(now().addDays(-retentionDays));
-        if (expired && !expired->isEmpty()) {
-            mutate([](LibrarySession &worker) -> Result<void> {
-                auto purged = worker.purgeTrash();
-                return purged ? Result<void>() : std::unexpected(purged.error());
-            });
-        }
+    if (result && std::exchange(m_firstScan, false)) {
+        purgeInBackground();
     }
     if (m_scanPending || m_clearPending) {
         scan();
@@ -594,13 +587,35 @@ Result<void> LibrarySession::deleteNotes(const QStringList &ids)
     return result;
 }
 
-Result<int> LibrarySession::purgeTrash()
+Result<QStringList> LibrarySession::expiredNotes() const
 {
     const std::optional<int> days = m_library.info().trashRetentionDays;
     if (!days || m_library.isReadOnly() || !m_available) {
-        return 0;
+        return QStringList();
     }
-    auto expired = m_index.trashedBefore(now().addDays(-*days));
+    return m_index.trashedBefore(now().addDays(-*days));
+}
+
+void LibrarySession::purgeInBackground()
+{
+    const auto expired = expiredNotes();
+    if (!expired) {
+        Q_EMIT failed(expired.error());
+        return;
+    }
+    // The worker blocks editing while it runs, so a trash without expired notes does not start it.
+    if (expired->isEmpty()) {
+        return;
+    }
+    mutate([](LibrarySession &worker) -> Result<void> {
+        auto purged = worker.purgeTrash();
+        return purged ? Result<void>() : std::unexpected(purged.error());
+    });
+}
+
+Result<int> LibrarySession::purgeTrash()
+{
+    const auto expired = expiredNotes();
     if (!expired) {
         return std::unexpected(expired.error());
     }

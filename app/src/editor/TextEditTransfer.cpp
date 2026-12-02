@@ -2,6 +2,7 @@
 #include "editor/Commands.h"
 #include "editor/Formats.h"
 #include "editor/HtmlCodec.h"
+#include "editor/Lists.h"
 #include "editor/Markdown.h"
 #include "editor/Objects.h"
 #include "editor/Presenter.h"
@@ -158,7 +159,7 @@ void TextEdit::copyMarkdown()
 void TextEdit::pastePlainText()
 {
     if (!isReadOnly()) {
-        insertPlainText(QGuiApplication::clipboard()->text());
+        editJoiningLists([this] { insertPlainText(QGuiApplication::clipboard()->text()); });
     }
 }
 
@@ -247,6 +248,7 @@ void TextEdit::insertDocument(const QTextDocument &content, QTextCursor cursor)
     if (divider) {
         QTextCursor(document()->findBlockByNumber(block)).setBlockFormat(first);
     }
+    mergeLists(document()->findBlockByNumber(block), cursor.block());
     cursor.endEditBlock();
     setTextCursor(cursor);
 }
@@ -421,7 +423,17 @@ void TextEdit::dragLeaveEvent(QDragLeaveEvent *event)
 void TextEdit::dropEvent(QDropEvent *event)
 {
     if (!m_move || event->source() != this) {
+        // Text dragged within the note leaves its old place, where lists may meet.
+        QTextCursor source = textCursor();
+        source.setPosition(source.selectionStart());
+        const int revision = document()->revision();
         QTextEdit::dropEvent(event);
+        if ((event->source() == viewport() || event->source() == this) &&
+            event->dropAction() == Qt::MoveAction && document()->revision() != revision) {
+            source.joinPreviousEditBlock();
+            mergeLists(source.block(), source.block());
+            source.endEditBlock();
+        }
         return;
     }
     m_dropMark = {};

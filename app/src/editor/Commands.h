@@ -41,7 +41,8 @@ void setBlockStyle(QTextCursor cursor, BlockStyle style);
 std::optional<ListKind> listKind(const QTextCursor &cursor);
 
 /// Makes the selected blocks a list of @p kind. Blocks already in a list of that kind leave it;
-/// a list of another kind changes its kind, items at other levels keep theirs.
+/// a list of another kind changes its kind, items at other levels keep theirs. The list joins
+/// the lists of its kind next to it (see mergeLists()).
 void toggleList(QTextCursor cursor, ListKind kind);
 
 /// Gives the numbered list at the cursor a numbering style, or makes the selected blocks a
@@ -59,7 +60,8 @@ void setNumberingStyle(QTextCursor cursor, const QString &styleId);
 bool setListStart(QTextCursor cursor, int start);
 
 /// Moves the selected list items one level deeper (@p delta 1) or shallower (-1). An item at
-/// the first level that moves shallower leaves the list.
+/// the first level that moves shallower leaves the list. Lists of one kind that meet are
+/// joined (see mergeLists()).
 ///
 /// @return false when no selected block is a list item, so Tab can do its ordinary work.
 bool changeListLevel(QTextCursor cursor, int delta);

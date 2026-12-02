@@ -11,6 +11,7 @@
 #include "editor/TagStrip.h"
 #include "editor/TextEdit.h"
 #include "ui/Theme.h"
+#include "ui/Widgets.h"
 
 #include <QAbstractItemView>
 #include <QAction>
@@ -282,6 +283,38 @@ private Q_SLOTS:
         QCOMPARE(QApplication::focusWidget(), title);
         QTest::keyClicks(title, u"!"_s);
         QCOMPARE(title->text(), u"Older!"_s);
+    }
+
+    /// The notice of a library update goes away with the update, also when the editor is hidden
+    /// by then, such as with the window closed to the tray (regression).
+    void updateNoticeGoesAway_data()
+    {
+        QTest::addColumn<bool>("hiddenAtStart");
+        QTest::addColumn<bool>("hiddenAtEnd");
+        QTest::newRow("shown") << false << false;
+        QTest::newRow("hidden") << true << true;
+        QTest::newRow("hidden during the update") << false << true;
+    }
+
+    void updateNoticeGoesAway()
+    {
+        QFETCH(bool, hiddenAtStart);
+        QFETCH(bool, hiddenAtEnd);
+        core::Note note = core::makeNote();
+        QVERIFY(m_session->saveNote(note));
+        m_editor->show();
+        QVERIFY(QTest::qWaitForWindowExposed(&*m_editor));
+        m_editor->openNote(note.meta.id);
+        auto *notice = m_editor->findChild<ui::Notice *>();
+        QVERIFY(notice != nullptr);
+        m_editor->setVisible(!hiddenAtStart);
+        m_session->mutate([](core::LibrarySession &) -> core::Result<void> { return {}; });
+        QVERIFY(!notice->isHidden());
+        m_editor->setVisible(!hiddenAtEnd);
+        QTRY_VERIFY(!m_session->isMutating());
+        m_editor->show();
+        QVERIFY(m_editor->isEnabled());
+        QVERIFY(!notice->isVisible());
     }
 
     /// A trashed note opens read-only and is never written.

@@ -1333,6 +1333,213 @@ private Q_SLOTS:
                      u" `a`/`b`\n    - child\n\n> one\\\n> \\- two\n>\n> three\n"_s);
     }
 
+    /// Lists of one kind that an edit leaves next to each other become one list, in the same
+    /// undo step.
+    void mergesLists_data()
+    {
+        using Edit = std::function<void(editor::TextEdit &)>;
+        QTest::addColumn<QString>("html");
+        QTest::addColumn<Edit>("edit");
+        QTest::addColumn<QString>("merged");
+        const auto at = [](editor::TextEdit &edit, int block) {
+            return QTextCursor(edit.document()->findBlockByNumber(block));
+        };
+        const auto select = [](editor::TextEdit &edit, int start, int end) {
+            QTextCursor cursor(edit.document());
+            cursor.setPosition(start);
+            cursor.setPosition(end, QTextCursor::KeepAnchor);
+            edit.setTextCursor(cursor);
+        };
+        const auto press = [at](int block, Qt::Key key) {
+            return Edit([=](editor::TextEdit &edit) {
+                edit.setTextCursor(at(edit, block));
+                QTest::keyClick(&edit, key);
+            });
+        };
+        const auto toggle = [at](int block, editor::ListKind kind) {
+            return Edit([=](editor::TextEdit &edit) { editor::toggleList(at(edit, block), kind); });
+        };
+        const auto level = [at](int block, int delta) {
+            return Edit(
+                [=](editor::TextEdit &edit) { editor::changeListLevel(at(edit, block), delta); });
+        };
+        const QString abc = u"<ul>\n<li>a</li>\n<li>b</li>\n<li>c</li>\n</ul>"_s;
+        const QString ac = u"<ul>\n<li>a</li>\n<li>c</li>\n</ul>"_s;
+        const QString aGapC = u"<ul>\n<li>a</li>\n</ul>\n<p></p>\n<ul>\n<li>c</li>\n</ul>"_s;
+        QTest::newRow("paragraph between") << u"<ul>\n<li>a</li>\n</ul>\n<p>b</p>\n<ul>\n"
+                                              "<li>c</li>\n</ul>"_s
+                                           << toggle(1, editor::ListKind::Bulleted) << abc;
+        QTest::newRow("paragraph above") << u"<p>a</p>\n<ul>\n<li>b</li>\n<li>c</li>\n</ul>"_s
+                                         << toggle(0, editor::ListKind::Bulleted) << abc;
+        QTest::newRow("nested items between")
+            << u"<p>a</p>\n<ul>\n<li>b\n<ul>\n<li>c</li>\n</ul>\n</li>\n<li>d</li>\n</ul>"_s
+            << toggle(0, editor::ListKind::Bulleted)
+            << u"<ul>\n<li>a</li>\n<li>b\n<ul>\n<li>c</li>\n</ul>\n</li>\n<li>d</li>\n</ul>"_s;
+        QTest::newRow("nested lists")
+            << u"<ul>\n<li>a\n<ul>\n<li>b</li>\n</ul>\n</li>\n<li>c\n<ul>\n<li>d</li>\n</ul>\n"
+               "</li>\n</ul>"_s
+            << level(2, 1)
+            << u"<ul>\n<li>a\n<ul>\n<li>b</li>\n<li>c</li>\n<li>d</li>\n</ul>\n</li>\n</ul>"_s;
+        QTest::newRow("changed kind")
+            << u"<ul>\n<li>a</li>\n</ul>\n<ol>\n<li>b</li>\n</ol>\n<ul>\n<li>c</li>\n</ul>"_s
+            << toggle(1, editor::ListKind::Bulleted) << abc;
+        QTest::newRow("checklists")
+            << u"<ul class=\"checklist\">\n<li data-checked=\"true\">a</li>\n</ul>\n<p></p>\n"
+               "<ul class=\"checklist\">\n<li data-checked=\"true\">c</li>\n</ul>"_s
+            << press(1, Qt::Key_Backspace)
+            << u"<ul class=\"checklist\">\n<li data-checked=\"true\">a</li>\n"
+               "<li data-checked=\"true\">c</li>\n</ul>"_s;
+        QTest::newRow("Backspace") << aGapC << press(1, Qt::Key_Backspace) << ac;
+        QTest::newRow("Delete") << aGapC << Edit([select](editor::TextEdit &edit) {
+            select(edit, 1, 1);
+            QTest::keyClick(&edit, Qt::Key_Delete);
+        }) << ac;
+        QTest::newRow("cut") << u"<ul>\n<li>a</li>\n</ul>\n<p>b</p>\n<ul>\n<li>c</li>\n</ul>"_s
+                             << Edit([select](editor::TextEdit &edit) {
+                                    select(edit, 1, 3);
+                                    QTest::keyClick(&edit, Qt::Key_X, Qt::ControlModifier);
+                                })
+                             << ac;
+        QTest::newRow("typed over") << u"<ul>\n<li>a</li>\n</ul>\n<p>b</p>\n<ul>\n<li>c</li>\n"
+                                       "</ul>"_s
+                                    << Edit([select](editor::TextEdit &edit) {
+                                           select(edit, 1, 3);
+                                           QTest::keyClicks(&edit, u"x"_s);
+                                       })
+                                    << u"<ul>\n<li>ax</li>\n<li>c</li>\n</ul>"_s;
+        QTest::newRow("pasted") << abc << Edit([select](editor::TextEdit &edit) {
+            select(edit, 2, 5);
+            edit.copy();
+            select(edit, 1, 1);
+            edit.paste();
+        }) << u"<ul>\n<li>a</li>\n<li>b</li>\n<li>c</li>\n<li>b</li>\n<li>c</li>\n</ul>"_s;
+        QTest::newRow("numbered lists stay apart")
+            << u"<ol>\n<li>a</li>\n</ol>\n<p></p>\n<ol>\n<li>c</li>\n</ol>"_s
+            << press(1, Qt::Key_Backspace) << u"<ol>\n<li>a</li>\n</ol>\n<ol>\n<li>c</li>\n</ol>"_s;
+        QTest::newRow("kinds stay apart")
+            << u"<ul>\n<li>a</li>\n</ul>\n<p></p>\n<ul class=\"checklist\">\n<li data-checked=\"false\">c</li>\n</ul>"_s
+            << press(1, Qt::Key_Backspace)
+            << u"<ul>\n<li>a</li>\n</ul>\n<ul class=\"checklist\">\n<li data-checked=\"false\">c</li>\n</ul>"_s;
+        QTest::newRow("lists elsewhere stay apart")
+            << u"<ul>\n<li>a</li>\n</ul>\n<p></p>\n<ul>\n<li>b</li>\n</ul>\n<ul>\n"
+               "<li>c</li>\n</ul>"_s
+            << press(1, Qt::Key_Backspace)
+            << u"<ul>\n<li>a</li>\n<li>b</li>\n</ul>\n<ul>\n<li>c</li>\n</ul>"_s;
+        QTest::newRow("cells stay apart")
+            << u"<table>\n<tbody>\n<tr><td><ul>\n<li>a</li>\n</ul></td><td><p>b</p></td></tr>\n"
+               "</tbody>\n</table>"_s
+            << toggle(2, editor::ListKind::Bulleted)
+            << u"<table>\n<tbody>\n<tr><td><ul>\n<li>a</li>\n</ul></td><td><ul>\n<li>b</li>\n"
+               "</ul></td></tr>\n</tbody>\n</table>"_s;
+    }
+
+    void mergesLists()
+    {
+        QFETCH(QString, html);
+        QFETCH(std::function<void(editor::TextEdit &)>, edit);
+        QFETCH(QString, merged);
+        editor::TextEdit text;
+        editor::readBody(*text.document(), html);
+        text.document()->clearUndoRedoStacks();
+        const QString before = editor::writeBody(*text.document());
+        edit(text);
+        QCOMPARE(editor::writeBody(*text.document()), merged);
+        text.undo();
+        QCOMPARE(editor::writeBody(*text.document()), before);
+        QVERIFY(!text.document()->isUndoAvailable());
+        text.redo();
+        QCOMPARE(editor::writeBody(*text.document()), merged);
+    }
+
+    /// Cut and Delete of the context menu join the lists like the keys do.
+    void menuEditMergesLists_data()
+    {
+        QTest::addColumn<QString>("action");
+        QTest::newRow("cut") << u"edit-cut"_s;
+        QTest::newRow("delete") << u"edit-delete"_s;
+    }
+
+    void menuEditMergesLists()
+    {
+        QFETCH(QString, action);
+        ClipboardEdit edit;
+        const QString before = u"<ul>\n<li>a</li>\n</ul>\n<p>b</p>\n<ul>\n<li>c</li>\n</ul>"_s;
+        editor::readBody(*edit.document(), before);
+        QTextCursor cursor(edit.document());
+        cursor.setPosition(1);
+        cursor.setPosition(3, QTextCursor::KeepAnchor);
+        edit.setTextCursor(cursor);
+        bool chosen = false;
+        QTimer::singleShot(0, &edit, [&action, &chosen] {
+            auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+            if (menu == nullptr) {
+                return;
+            }
+            if (auto *entry = menu->findChild<QAction *>(action)) {
+                chosen = true;
+                menu->setActiveAction(entry);
+                QTest::keyClick(menu, Qt::Key_Return);
+            }
+            menu->close();
+        });
+        QContextMenuEvent event(QContextMenuEvent::Mouse, QPoint(), QPoint());
+        edit.contextMenuEvent(&event);
+        QVERIFY(chosen);
+        QCOMPARE(editor::writeBody(*edit.document()), u"<ul>\n<li>a</li>\n<li>c</li>\n</ul>"_s);
+        edit.undo();
+        QCOMPARE(editor::writeBody(*edit.document()), before);
+    }
+
+    /// A Markdown shortcut that joins two lists is still undone with Backspace.
+    void backspaceUndoesMergingShortcut()
+    {
+        editor::TextEdit edit;
+        editor::readBody(*edit.document(),
+                         u"<ul>\n<li>a</li>\n</ul>\n<p></p>\n<ul>\n<li>c</li>\n</ul>"_s);
+        edit.setTextCursor(QTextCursor(edit.document()->findBlockByNumber(1)));
+        QTest::keyClicks(&edit, u"-"_s);
+        QTest::keyClick(&edit, Qt::Key_Space, Qt::NoModifier);
+        QCOMPARE(editor::writeBody(*edit.document()),
+                 u"<ul>\n<li>a</li>\n<li></li>\n<li>c</li>\n</ul>"_s);
+        QTest::keyClick(&edit, Qt::Key_Backspace);
+        QCOMPARE(editor::writeBody(*edit.document()),
+                 u"<ul>\n<li>a</li>\n</ul>\n<p>- </p>\n<ul>\n<li>c</li>\n</ul>"_s);
+    }
+
+    /// Neighbouring lists that look like one are copied with one bullet (regression); lists of
+    /// different kinds and numbered lists stay apart.
+    void markdownNeighbourLists_data()
+    {
+        QTest::addColumn<QString>("html");
+        QTest::addColumn<QString>("markdown");
+        QTest::newRow("bulleted")
+            << u"<ul>\n<li>a</li>\n</ul>\n<ul>\n<li>b</li>\n</ul>\n<ul>\n<li>c</li>\n</ul>"_s
+            << u"- a\n- b\n- c\n"_s;
+        QTest::newRow("nested")
+            << u"<ul>\n<li>a\n<ul>\n<li>b</li>\n</ul>\n<ul>\n<li>c</li>\n</ul>\n</li>\n</ul>\n"
+               u"<ul>\n<li>d</li>\n</ul>"_s
+            << u"- a\n  - b\n  - c\n- d\n"_s;
+        QTest::newRow("checklists")
+            << u"<ul class=\"checklist\">\n<li data-checked=\"true\">a</li>\n</ul>\n"
+               u"<ul class=\"checklist\">\n<li data-checked=\"false\">b</li>\n</ul>"_s
+            << u"- [x] a\n- [ ] b\n"_s;
+        QTest::newRow("bulleted and checklist")
+            << u"<ul>\n<li>a</li>\n</ul>\n"
+               u"<ul class=\"checklist\">\n<li data-checked=\"false\">b</li>\n</ul>"_s
+            << u"- a\n* [ ] b\n"_s;
+        QTest::newRow("numbered") << u"<ol>\n<li>a</li>\n</ol>\n<ol>\n<li>b</li>\n</ol>"_s
+                                  << u"1. a\n1) b\n"_s;
+    }
+
+    void markdownNeighbourLists()
+    {
+        QFETCH(QString, html);
+        QFETCH(QString, markdown);
+        QTextDocument source;
+        editor::readBody(source, html);
+        QCOMPARE(editor::writeMarkdown(source), markdown);
+    }
+
     void markdownStructure()
     {
         QFETCH(QString, html);

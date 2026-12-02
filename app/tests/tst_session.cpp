@@ -10,6 +10,9 @@
 #include <QTest>
 #include <QThread>
 
+#include <atomic>
+#include <utility>
+
 using namespace Qt::StringLiterals;
 
 /// Checks the note operations of an open library: saving and tags, the trash and its
@@ -83,6 +86,68 @@ private Q_SLOTS:
                      .count({.view = core::NoteFilter::View::Trash, .ids = {}, .tag = {}})
                      .value(),
                  1);
+    }
+
+    /// An operation that a slot starts when the previous one finishes runs once, even when it
+    /// is done before the slot returns, and so do the operations queued after it.
+    void mutationStartedBySlot()
+    {
+        std::atomic_int runs = 0;
+        std::atomic_int queuedRuns = 0;
+        int completions = 0;
+        bool started = false;
+        connect(m_session.get(), &core::LibrarySession::notesChanged, this, [&] {
+            if (std::exchange(started, true)) {
+                return;
+            }
+            m_session->mutate(
+                [&runs](core::LibrarySession &) -> core::Result<void> {
+                    ++runs;
+                    return {};
+                },
+                [&completions](const core::Result<void> &) { ++completions; });
+            m_session->mutate(
+                [&queuedRuns](core::LibrarySession &) -> core::Result<void> {
+                    ++queuedRuns;
+                    return {};
+                },
+                [&completions](const core::Result<void> &) { ++completions; });
+            // Without the event loop, so the end of the operation is not handled meanwhile.
+            while (runs == 0) {
+                QThread::msleep(1);
+            }
+            QThread::msleep(200);
+        });
+        m_session->mutate([](core::LibrarySession &) -> core::Result<void> { return {}; });
+        QTRY_COMPARE(completions, 2);
+        QTRY_VERIFY(!m_session->isMutating());
+        QCOMPARE(runs.load(), 1);
+        QCOMPARE(queuedRuns.load(), 1);
+        disconnect(m_session.get(), nullptr, this, nullptr);
+    }
+
+    /// The hourly purge suspends editing only when the trash holds expired notes (regression).
+    void purgeInBackground()
+    {
+        core::Note note = core::makeNote();
+        QVERIFY(m_session->saveNote(note));
+        const auto trash = [&](int days) {
+            return m_session->updateNotes({note.meta.id}, [days](core::NoteMeta &meta) {
+                meta.trashed = core::now().addDays(-days);
+            });
+        };
+        QVERIFY(trash(10));
+        QSignalSpy mutation(m_session.get(), &core::LibrarySession::mutationChanged);
+        m_session->purgeInBackground();
+        QVERIFY(!m_session->isMutating());
+        QCOMPARE(mutation.count(), 0);
+
+        QVERIFY(trash(40));
+        m_session->purgeInBackground();
+        QVERIFY(m_session->isMutating());
+        QTRY_VERIFY(!m_session->isMutating());
+        QCOMPARE(mutation.count(), 2);
+        QVERIFY(!QFile::exists(m_session->library().notePath(note.meta.id)));
     }
 
     /// A library that keeps the trash until it is emptied never purges.
