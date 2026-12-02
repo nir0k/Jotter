@@ -118,6 +118,10 @@ public:
     /// @return The number of notes deleted, or an error.
     Result<int> purgeTrash();
 
+    /// Runs purgeTrash() on a worker when the trash holds expired notes; otherwise editing is
+    /// not suspended. A failed lookup is emitted through failed().
+    void purgeInBackground();
+
     /// Creates a collection at the end of its parent's children, with the Folder icon.
     ///
     /// @param name The collection's name.
@@ -231,6 +235,9 @@ Q_SIGNALS:
 private:
     LibrarySession(Library library, Index index, QObject *parent, bool worker = false);
 
+    /// Returns the notes that have been in the trash longer than the retention period; none when
+    /// the trash is kept until it is emptied or the library cannot be changed.
+    Result<QStringList> expiredNotes() const;
     /// Starts a scan, or marks one as pending while another runs.
     void scan();
     void scanFinished();

@@ -1,6 +1,7 @@
 #include "editor/Commands.h"
 
 #include "core/Numbering.h"
+#include "editor/Lists.h"
 #include "editor/Presenter.h"
 #include "editor/Syntax.h"
 #include "ui/Theme.h"
@@ -81,24 +82,18 @@ void joinList(const QTextBlock &block, const QTextListFormat &format)
 {
     // The previous block's list at the same level continues, so consecutive items stay one
     // list instead of several.
-    for (QTextBlock previous = block.previous(); previous.isValid();
-         previous = previous.previous()) {
-        QTextList *list = previous.textList();
-        if (list == nullptr) {
-            break;
-        }
-        if (list->format().indent() == format.indent()) {
-            if (listKindOf(list->format()) == listKindOf(format)) {
-                list->add(block);
-                return;
-            }
-            break;
-        }
-        if (list->format().indent() < format.indent()) {
-            break;
-        }
+    if (QTextList *list = listBefore(block, format)) {
+        list->add(block);
+        return;
     }
     QTextCursor(block).createList(format);
+}
+
+/// Joins the lists next to each other at the blocks the selection takes (see selectedRange()).
+void mergeSelectedLists(const QTextCursor &cursor)
+{
+    const auto [start, end] = selectedRange(cursor);
+    mergeLists(cursor.document()->findBlock(start), cursor.document()->findBlock(end));
 }
 
 /// Rewrites the character format of every fragment the selection covers. Merging alone cannot
@@ -338,6 +333,7 @@ void toggleList(QTextCursor cursor, ListKind kind)
         for (int i = 0; i < current->count(); ++i) {
             setChecklistMarker(current->item(i), kind == ListKind::Checklist);
         }
+        mergeLists(current->item(0), current->item(current->count() - 1));
     } else {
         forEachBlock(cursor, [kind](const QTextBlock &block) {
             QTextCursor blockCursor(block);
@@ -348,6 +344,7 @@ void toggleList(QTextCursor cursor, ListKind kind)
             joinList(block, listFormat(kind, 1));
             setChecklistMarker(block, kind == ListKind::Checklist);
         });
+        mergeSelectedLists(cursor);
     }
     cursor.endEditBlock();
 }
@@ -429,6 +426,9 @@ bool changeListLevel(QTextCursor cursor, int delta)
             blockCursor.setBlockFormat(blockFormat);
         }
     });
+    if (changed) {
+        mergeSelectedLists(cursor);
+    }
     cursor.endEditBlock();
     return changed;
 }

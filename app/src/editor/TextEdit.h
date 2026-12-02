@@ -11,6 +11,7 @@
 #include <QTextEdit>
 
 #include <array>
+#include <functional>
 #include <memory>
 #include <optional>
 
@@ -92,6 +93,7 @@ protected:
     void mousePressEvent(QMouseEvent *event) override;
     void mouseReleaseEvent(QMouseEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
+    void inputMethodEvent(QInputMethodEvent *event) override;
     void contextMenuEvent(QContextMenuEvent *event) override;
     bool event(QEvent *event) override;
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -148,6 +150,16 @@ private:
 
     /// Ends editing a code block's title, keeping the typed title when @p keep is true.
     void finishTitle(bool keep);
+
+    /// Runs an edit at the cursor and, when it removed or replaced paragraphs, joins the lists
+    /// that it left next to each other, in the same undo step.
+    ///
+    /// @param edit The edit, which must not be an undo or redo.
+    void editJoiningLists(const std::function<void()> &edit);
+
+    /// Joins the lists next to each other from a position to the cursor, as part of the last
+    /// undo step.
+    void joinListsFrom(int position);
 
     /// Handles Return: leaves an empty list item or quote, starts the next block as a
     /// paragraph after a heading and unchecked after a checklist item, keeps the indentation in

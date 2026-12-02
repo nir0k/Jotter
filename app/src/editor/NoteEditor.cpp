@@ -1344,8 +1344,8 @@ void NoteEditor::updateReadOnly()
             connect(m_notice, &ui::Notice::actionTriggered, this,
                     [this, back, id] { Q_EMIT actionRequested(*back, {id}); });
         }
-    } else if (m_notice->property("notice").toString() == QLatin1StringView("info") &&
-               m_notice->isVisible()) {
+    } else if (m_notice->property("notice").toString() == QLatin1StringView("info")) {
+        // Also while the editor itself is hidden, or the notice would return with it.
         m_notice->hide();
     }
 }

@@ -61,6 +61,7 @@ qt_add_library(jotter_editor STATIC
     editor/Formats.h
     editor/NoteAction.h
     editor/HtmlCodec.cpp editor/HtmlCodec.h
+    editor/Lists.cpp editor/Lists.h
     editor/Markdown.cpp editor/Markdown.h editor/MarkdownWriter.cpp
     editor/InfoPanel.cpp editor/InfoPanel.h
     editor/LanguagePopup.cpp editor/LanguagePopup.h
